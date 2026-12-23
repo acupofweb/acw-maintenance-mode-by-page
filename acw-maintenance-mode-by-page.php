@@ -4,7 +4,7 @@
  * Description: Put your site in maintenance mode showing visitors a single page of your choice, picked from your existing pages. Choose which user roles keep browsing the whole site.
  * Author: A Cup of Web
  * Author URI: https://www.acupofweb.it/
- * Version: 1.3.0
+ * Version: 1.3.1
  * Requires at least: 5.0
  * Requires PHP: 7.2
  * License: GPLv2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ACWMMBP_Maintenance_Mode {
 
-	const VERSION        = '1.3.0';
+	const VERSION        = '1.3.1';
 	const OPTION_ENABLED = 'acwmmbp_enabled';
 	const OPTION_PAGE_ID = 'acwmmbp_page_id';
 	const OPTION_WIDTH   = 'acwmmbp_width';
@@ -46,7 +46,7 @@ class ACWMMBP_Maintenance_Mode {
 	 * are installed in wp-content/languages and take precedence over these.
 	 */
 	public function load_textdomain() {
-		load_plugin_textdomain( 'acw-maintenance-mode-by-page', false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
+		load_plugin_textdomain( 'acw-maintenance-mode-by-page', false, dirname( plugin_basename( __FILE__ ) ) . '/languages' ); // phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound -- Needed for the translations bundled with the plugin.
 	}
 
 	public function __construct() {
@@ -57,7 +57,9 @@ class ACWMMBP_Maintenance_Mode {
 		add_action( 'admin_init', array( $this, 'maybe_block_admin' ) );
 		add_action( 'admin_notices', array( $this, 'invalid_page_notice' ) );
 		add_action( 'init', array( $this, 'maybe_block_sitemap' ), 0 );
-		add_action( 'template_redirect', array( $this, 'maybe_redirect' ) );
+		// Before redirect_canonical() and wp_old_slug_redirect() (priority 10),
+		// which would send visitors to the address of a page of the closed site.
+		add_action( 'template_redirect', array( $this, 'maybe_redirect' ), 9 );
 		add_action( 'template_redirect', array( $this, 'maybe_hide_scripts' ), 20 );
 		add_action( 'template_redirect', array( $this, 'maybe_hide_addons' ), 20 );
 		add_filter( 'rest_pre_dispatch', array( $this, 'maybe_block_rest' ), 10, 3 );
@@ -177,6 +179,19 @@ class ACWMMBP_Maintenance_Mode {
 	}
 
 	/**
+	 * True when the request shows the given page and not the content of another
+	 * one. With an address such as /maintenance/?page_id=5 is_page() looks at the
+	 * page in the path, while WordPress loads the content of page 5.
+	 */
+	private function is_showing_page( $page_id ) {
+		if ( ! $page_id || ! is_page( $page_id ) ) {
+			return false;
+		}
+		$requested_id = (int) get_query_var( 'page_id' );
+		return ! $requested_id || (int) $page_id === $requested_id;
+	}
+
+	/**
 	 * True when the current request is the maintenance page shown to a user
 	 * who cannot bypass maintenance.
 	 */
@@ -184,8 +199,7 @@ class ACWMMBP_Maintenance_Mode {
 		if ( ! $this->is_enabled() || $this->user_can_bypass() ) {
 			return false;
 		}
-		$page_id = $this->get_page_id();
-		return $page_id && is_page( $page_id );
+		return $this->is_showing_page( $this->get_page_id() );
 	}
 
 	/**
@@ -208,12 +222,13 @@ class ACWMMBP_Maintenance_Mode {
 		// If we are already on the maintenance page, serve it with a 503 status
 		// (temporarily unavailable) so search engines do not index it as
 		// permanent content.
-		if ( $page_id && is_page( $page_id ) ) {
+		if ( $this->is_showing_page( $page_id ) ) {
 			$this->send_503_headers();
 			return;
 		}
 
-		if ( is_page() && in_array( get_queried_object_id(), $this->get_allowed_page_ids(), true ) ) {
+		$current_id = get_queried_object_id();
+		if ( $this->is_showing_page( $current_id ) && in_array( $current_id, $this->get_allowed_page_ids(), true ) ) {
 			return;
 		}
 

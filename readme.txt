@@ -4,7 +4,7 @@ Tags: maintenance, maintenance mode, coming soon, under construction, 503
 Requires at least: 5.0
 Tested up to: 7.2
 Requires PHP: 7.2
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -90,6 +90,10 @@ The login page (`wp-login.php`) always remains accessible and administrators alw
 
 == Changelog ==
 
+= 1.3.1 =
+* Security: during maintenance, visitors could read the content of other published pages by adding the `page_id` parameter to the address of the maintenance page or of a page always reachable. They are now redirected to the maintenance page.
+* Fix: incomplete addresses and addresses with an ID (such as `/?p=5`) no longer reveal the full address of the content during maintenance.
+
 = 1.3.0 =
 * New: "Popups and other plugin elements" option, on by default. Popups, slide-ins, chat and WhatsApp buttons, notice bars, share buttons, ads and the other elements that plugins add to every page (e.g. Hustle, Popup Maker, OptinMonster, Join.chat, AddToAny) no longer appear on the maintenance page. The plugins of the blocks, shortcodes and page builder used in the page keep working, while Elementor popups and floating buttons are hidden even on a page built with Elementor (a dedicated checkbox, shown when Elementor is active, keeps them).
 * Tweak: with "Tracking codes" checked, the scripts of the shortcodes and of the page builder used in the page are kept too, not only those of its blocks.
@@ -119,6 +123,9 @@ The login page (`wp-login.php`) always remains accessible and administrators alw
 * First release.
 
 == Upgrade Notice ==
+
+= 1.3.1 =
+Security fix: visitors could read other published pages during maintenance with a specially written address. Update recommended.
 
 = 1.3.0 =
 Popups, chat buttons, bars and the other elements added by plugins no longer appear on the maintenance page. Uncheck "Popups and other plugin elements" in Settings → Maintenance to show them again.
