@@ -21,14 +21,14 @@ When the mode is active:
 * Front-end login, registration and lost password pages (e.g. Paid Memberships Pro) are detected and stay reachable. You can add other pages that must stay reachable, such as an account page.
 * The maintenance page is served with an HTTP **503 Service Unavailable** status and a `Retry-After` header, which is the correct signal for search engines during a temporary maintenance.
 * The page is displayed with a minimal template (**content only**, without the theme header, footer and menu). Choose the content width: **default** (inherited from the theme via `theme.json` or `$content_width`, with a fallback) or **full width**. With Elementor, the "Elementor Full Width" template keeps its width but not the header and footer of the theme, and "Elementor Canvas" is shown as it is.
-* On multilingual sites made with Polylang, visitors see the translation of the maintenance page in their language, when it exists and is published.
+* On multilingual sites made with WPML or Polylang, visitors see the translation of the maintenance page in their language, when it exists and is published. The translations of the pages always reachable are reachable too.
 * Popups, slide-ins, chat and WhatsApp buttons, notice bars, share buttons, ads and the other elements that plugins add to every page (e.g. Hustle, Popup Maker, OptinMonster, Join.chat, AddToAny) are kept out of the maintenance page. The plugins used to build the page keep working: those of its blocks, of its shortcodes and of the page builder (Elementor, Beaver Builder, Divi Builder, SiteOrigin Page Builder). Elementor popups and floating buttons or bars (Elementor Pro, Pro Elements and the Floating Buttons of the free Elementor) are hidden even when the page is built with Elementor, unless you uncheck the dedicated option.
 * Sitemaps (such as `sitemap.xml`, `sitemap_index.xml`, `wp-sitemap.xml` or `sitemap.rss`) also answer 503, so the list of your URLs is not published during maintenance. `robots.txt` is served normally, so search engines keep crawling and see that the pause is temporary.
 * Optional, for staging sites and sites not online yet: do not load tracking codes (Google Analytics, Tag Manager, Facebook Pixel, cookie banner...) on the maintenance page. Styles and the scripts of WordPress, of the theme and of the blocks, shortcodes and page builder used in the page stay.
 * Optional: hide pages, posts and other content from the REST API (`/wp-json/wp/v2/...`), WooCommerce products included, to visitors who are not signed in. Signed-in users and application passwords keep working.
 * The login page and AJAX remain reachable, so you can always sign in and turn the mode off.
 * If the selected page is deleted, unpublished or password-protected, visitors get a generic 503 maintenance message (never a redirect loop) and administrators see a warning.
-* Saving the settings purges the cache of SiteGround Speed Optimizer, WP Rocket, LiteSpeed Cache, W3 Total Cache, WP Super Cache and WP Fastest Cache.
+* Saving the settings, or activating the plugin again with maintenance on, purges the cache of SiteGround Speed Optimizer, WP Rocket, LiteSpeed Cache, W3 Total Cache, WP Super Cache and WP Fastest Cache.
 
 No complex configuration required: one checkbox to enable it and one dropdown to pick the page.
 
@@ -77,6 +77,10 @@ Yes. Every page sends visitors and search engines to the maintenance page with a
 
 The option keeps the scripts of WordPress, of the theme and of the blocks, shortcodes and page builder used in the page, and removes the others. A feature that comes from another plugin, such as a captcha added to a form, may lose its script. Uncheck the option, or keep a specific script with the `acwmmbp_keep_script` filter.
 
+= A tracking script is still loaded with "Tracking codes" checked =
+
+The scripts saved in the uploads folder are kept, because block plugins save there the files needed by the page. Some analytics plugins save there a copy of their script as well (e.g. to load Google Analytics from your own site): you can remove it with the `acwmmbp_keep_script` filter, or turn that plugin off during maintenance.
+
 = Is this a security feature for private content? =
 
 No. It is a maintenance mode: it blocks browser navigation of the theme-rendered pages. It does not protect direct media file URLs, and the REST API only when you check the "REST API" option. To protect truly private content you need server-level protection.
@@ -93,12 +97,15 @@ The login page (`wp-login.php`) always remains accessible and administrators alw
 
 = 1.3.2 =
 * Security: during maintenance some sitemaps could still be read, and with them the list of the addresses of the site: the RSS sitemap of All in One SEO, and the sitemaps of WordPress and Yoast SEO when requested in unusual ways. They now answer 503 like the others.
-* Fix: endless redirect with Polylang, when the maintenance page is the home page and Polylang detects the language of the browser. Visitors now see the translation of the maintenance page in their language or, when there is none, the page you selected.
+* Fix: endless redirect with Polylang, when the maintenance page is the home page and Polylang detects the language of the browser. Visitors now see the translation of the maintenance page in their language or, when there is none, the page you selected. This works with WPML too.
+* Fix: with WPML and Polylang, the translations of the pages always reachable (such as a front-end login page) are reachable too.
+* Fix: with Polylang, addresses with an ID (such as `/?page_id=5`) no longer reveal the full address of the content during maintenance.
+* Fix: the page cache is also purged when the plugin is activated again with maintenance already on.
 * Fix: the header, menu and footer of the theme no longer appear when the page uses the "Elementor Full Width" template.
 * Fix: the plugins of the shortcodes placed inside a pattern are recognized as used in the page, so a form in a pattern keeps its scripts.
 * Fix: with "REST API" checked, the products of WooCommerce are hidden too (`/wp-json/wc/store/v1/products`).
 * Fix: with "Tracking codes" checked, a very long inline script (over about 1 MB) no longer makes the styles of the page disappear.
-* Readme: the other addresses of the site answer with a temporary redirect to the maintenance page, which answers 503.
+* Readme: the other addresses of the site answer with a temporary redirect to the maintenance page, which answers 503; tracking scripts saved in the uploads folder are not removed.
 
 = 1.3.1 =
 * Security: during maintenance, visitors could read the content of other published pages by adding the `page_id` parameter to the address of the maintenance page or of a page always reachable. They are now redirected to the maintenance page.

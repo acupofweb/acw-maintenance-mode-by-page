@@ -66,6 +66,7 @@ class ACWMMBP_Maintenance_Mode {
 		// Before the SEO plugins that serve their sitemaps on this hook or later.
 		add_action( 'parse_request', array( $this, 'maybe_block_parsed_sitemap' ), PHP_INT_MIN );
 		add_filter( 'pll_redirect_home', array( $this, 'maybe_stop_language_redirect' ) );
+		add_filter( 'pll_check_canonical_url', array( $this, 'maybe_stop_canonical_redirect' ), PHP_INT_MAX );
 		// Before redirect_canonical() and wp_old_slug_redirect() (priority 10),
 		// which would send visitors to the address of a page of the closed site.
 		add_action( 'template_redirect', array( $this, 'maybe_redirect' ), 9 );
@@ -82,6 +83,7 @@ class ACWMMBP_Maintenance_Mode {
 		foreach ( array( self::OPTION_ENABLED, self::OPTION_PAGE_ID, self::OPTION_WIDTH, self::OPTION_ROLES, self::OPTION_ALLOWED, self::OPTION_SCRIPTS, self::OPTION_REST, self::OPTION_ADDONS, self::OPTION_BUILDER ) as $option ) {
 			add_filter( 'pre_update_option_' . $option, array( $this, 'schedule_cache_purge' ) );
 		}
+		register_activation_hook( __FILE__, array( $this, 'purge_cache_on_activation' ) );
 	}
 
 	/**
@@ -114,11 +116,19 @@ class ACWMMBP_Maintenance_Mode {
 
 	/**
 	 * Translation of a page in the current language (WPML, Polylang), or the page
+	 * itself when it is not translated.
+	 */
+	private function get_translation_id( $page_id ) {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML hook, supported by Polylang too.
+		return (int) apply_filters( 'wpml_object_id', (int) $page_id, 'page', true );
+	}
+
+	/**
+	 * Translation of the maintenance page in the current language, or the page
 	 * itself when there is no translation that can be used.
 	 */
 	private function get_translated_page_id( $page_id ) {
-		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML hook, supported by Polylang too.
-		$translated_id = (int) apply_filters( 'wpml_object_id', $page_id, 'page', true );
+		$translated_id = $this->get_translation_id( $page_id );
 		return $this->is_valid_page( $translated_id ) ? $translated_id : $page_id;
 	}
 
@@ -156,6 +166,30 @@ class ACWMMBP_Maintenance_Mode {
 			return $redirect;
 		}
 		return false;
+	}
+
+	/**
+	 * Polylang corrects the language in the address before maybe_redirect() runs:
+	 * for an address with an ID (e.g. /?page_id=5) it would show visitors the
+	 * full address of a page of the closed site. Its redirects are kept only for
+	 * the pages that visitors can open.
+	 *
+	 * @param string|false $redirect Address Polylang redirects to.
+	 * @return string|false
+	 */
+	public function maybe_stop_canonical_redirect( $redirect ) {
+		if ( ! $this->is_enabled() || $this->user_can_bypass() ) {
+			return $redirect;
+		}
+		$requested_id = (int) get_query_var( 'page_id' );
+		if ( ! $requested_id ) {
+			$requested_id = (int) get_queried_object_id();
+		}
+		// The current language may differ from the one of the page.
+		$requested = array_filter( array( $requested_id, $this->get_translation_id( $requested_id ) ) );
+		$page_id   = $this->get_page_id();
+		$reachable = array_merge( $this->get_allowed_page_ids(), array_filter( array( $page_id, $this->get_translation_id( $page_id ) ) ) );
+		return array_intersect( $requested, $reachable ) ? $redirect : false;
 	}
 
 	/**
@@ -202,10 +236,9 @@ class ACWMMBP_Maintenance_Mode {
 	 * plugin moves them to the front end (e.g. Paid Memberships Pro).
 	 */
 	private function get_allowed_page_ids() {
-		$ids = (array) get_option( self::OPTION_ALLOWED, array() );
-		foreach ( $this->get_login_page_ids() as $id ) {
-			$ids[] = $id;
-		}
+		$ids = array_merge( (array) get_option( self::OPTION_ALLOWED, array() ), $this->get_login_page_ids() );
+		// On multilingual sites, their translations in the current language too.
+		$ids = array_merge( $ids, array_map( array( $this, 'get_translation_id' ), $ids ) );
 
 		/**
 		 * Filters the IDs of the pages that stay reachable during maintenance.
@@ -1114,6 +1147,16 @@ class ACWMMBP_Maintenance_Mode {
 			add_action( 'shutdown', array( $this, 'purge_cache' ) );
 		}
 		return $value;
+	}
+
+	/**
+	 * The settings are kept while the plugin is not active: when it is activated
+	 * again with maintenance on, the pages cached in the meantime must go.
+	 */
+	public function purge_cache_on_activation() {
+		if ( $this->is_enabled() ) {
+			$this->schedule_cache_purge( null );
+		}
 	}
 
 	/**
