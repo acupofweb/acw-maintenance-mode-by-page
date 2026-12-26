@@ -4,7 +4,7 @@
  * Description: Put your site in maintenance mode showing visitors a single page of your choice, picked from your existing pages. Choose which user roles keep browsing the whole site.
  * Author: A Cup of Web
  * Author URI: https://www.acupofweb.it/
- * Version: 1.3.1
+ * Version: 1.3.2
  * Requires at least: 5.0
  * Requires PHP: 7.2
  * License: GPLv2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ACWMMBP_Maintenance_Mode {
 
-	const VERSION        = '1.3.1';
+	const VERSION        = '1.3.2';
 	const OPTION_ENABLED = 'acwmmbp_enabled';
 	const OPTION_PAGE_ID = 'acwmmbp_page_id';
 	const OPTION_WIDTH   = 'acwmmbp_width';
@@ -35,11 +35,17 @@ class ACWMMBP_Maintenance_Mode {
 	 * Cached data about the maintenance page, used when tracking codes or the
 	 * elements added by plugins are not loaded.
 	 */
+	private $page_content          = null;
 	private $page_block_names      = null;
 	private $page_block_namespaces = null;
 	private $page_script_paths     = null;
 	private $page_plugins          = null;
 	private $plugin_folders        = null;
+
+	/**
+	 * True when the page uses the "Full Width" template of Elementor.
+	 */
+	private $is_full_width_template = false;
 
 	/**
 	 * Loads the bundled translations. Translations from translate.wordpress.org, when they exist,
@@ -57,13 +63,17 @@ class ACWMMBP_Maintenance_Mode {
 		add_action( 'admin_init', array( $this, 'maybe_block_admin' ) );
 		add_action( 'admin_notices', array( $this, 'invalid_page_notice' ) );
 		add_action( 'init', array( $this, 'maybe_block_sitemap' ), 0 );
+		// Before the SEO plugins that serve their sitemaps on this hook or later.
+		add_action( 'parse_request', array( $this, 'maybe_block_parsed_sitemap' ), PHP_INT_MIN );
+		add_filter( 'pll_redirect_home', array( $this, 'maybe_stop_language_redirect' ) );
 		// Before redirect_canonical() and wp_old_slug_redirect() (priority 10),
 		// which would send visitors to the address of a page of the closed site.
 		add_action( 'template_redirect', array( $this, 'maybe_redirect' ), 9 );
 		add_action( 'template_redirect', array( $this, 'maybe_hide_scripts' ), 20 );
 		add_action( 'template_redirect', array( $this, 'maybe_hide_addons' ), 20 );
 		add_filter( 'rest_pre_dispatch', array( $this, 'maybe_block_rest' ), 10, 3 );
-		add_filter( 'template_include', array( $this, 'maybe_use_blank_template' ) );
+		// After the plugins that choose the template of the page, such as Elementor.
+		add_filter( 'template_include', array( $this, 'maybe_use_blank_template' ), PHP_INT_MAX );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_styles' ) );
 		add_action( 'admin_bar_menu', array( $this, 'admin_bar_notice' ), 100 );
 
@@ -100,6 +110,52 @@ class ACWMMBP_Maintenance_Mode {
 		}
 		$page = get_post( $page_id );
 		return $page && 'page' === $page->post_type && 'publish' === $page->post_status && '' === $page->post_password;
+	}
+
+	/**
+	 * Translation of a page in the current language (WPML, Polylang), or the page
+	 * itself when there is no translation that can be used.
+	 */
+	private function get_translated_page_id( $page_id ) {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML hook, supported by Polylang too.
+		$translated_id = (int) apply_filters( 'wpml_object_id', $page_id, 'page', true );
+		return $this->is_valid_page( $translated_id ) ? $translated_id : $page_id;
+	}
+
+	/**
+	 * ID of the maintenance page shown by the current request (the selected page
+	 * or its translation), or 0 when the request is for something else.
+	 */
+	private function get_shown_page_id() {
+		$page_id = $this->get_page_id();
+		if ( ! $page_id ) {
+			return 0;
+		}
+		foreach ( array( $page_id, $this->get_translated_page_id( $page_id ) ) as $id ) {
+			if ( $this->is_showing_page( $id ) ) {
+				return $id;
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Polylang can send the visitors of the home page to the home page in the
+	 * language of their browser. When the maintenance page is not translated in
+	 * that language they would be sent back here, in an endless loop.
+	 *
+	 * @param string|false $redirect Address of the home page in the visitor language.
+	 * @return string|false
+	 */
+	public function maybe_stop_language_redirect( $redirect ) {
+		if ( ! $this->is_enabled() ) {
+			return $redirect;
+		}
+		$page_id = $this->get_page_id();
+		if ( ! $page_id || $this->get_translated_page_id( $page_id ) !== $page_id || $this->user_can_bypass() ) {
+			return $redirect;
+		}
+		return false;
 	}
 
 	/**
@@ -199,7 +255,7 @@ class ACWMMBP_Maintenance_Mode {
 		if ( ! $this->is_enabled() || $this->user_can_bypass() ) {
 			return false;
 		}
-		return $this->is_showing_page( $this->get_page_id() );
+		return (bool) $this->get_shown_page_id();
 	}
 
 	/**
@@ -211,8 +267,9 @@ class ACWMMBP_Maintenance_Mode {
 			return;
 		}
 
-		// Serve robots.txt normally: search engines then see the 503 of every
-		// page, while a 5xx robots.txt would stop the crawl of the whole site.
+		// Serve robots.txt normally: search engines then reach the 503 of the
+		// maintenance page, while a 5xx robots.txt would stop the crawl of the
+		// whole site.
 		if ( is_robots() || ( function_exists( 'is_favicon' ) && is_favicon() ) ) {
 			return;
 		}
@@ -222,7 +279,7 @@ class ACWMMBP_Maintenance_Mode {
 		// If we are already on the maintenance page, serve it with a 503 status
 		// (temporarily unavailable) so search engines do not index it as
 		// permanent content.
-		if ( $this->is_showing_page( $page_id ) ) {
+		if ( $this->get_shown_page_id() ) {
 			$this->send_503_headers();
 			return;
 		}
@@ -244,7 +301,7 @@ class ACWMMBP_Maintenance_Mode {
 		}
 
 		nocache_headers();
-		wp_safe_redirect( get_permalink( $page_id ), 302 );
+		wp_safe_redirect( get_permalink( $this->get_translated_page_id( $page_id ) ), 302 );
 		exit;
 	}
 
@@ -273,9 +330,37 @@ class ACWMMBP_Maintenance_Mode {
 	 * template_redirect.
 	 */
 	public function maybe_block_sitemap() {
-		if ( ! $this->is_enabled() || ! $this->is_sitemap_request() || $this->user_can_bypass() ) {
+		if ( $this->is_enabled() && $this->is_sitemap_request() && ! $this->user_can_bypass() ) {
+			$this->send_sitemap_503();
+		}
+	}
+
+	/**
+	 * Same as maybe_block_sitemap(), once WordPress has read the request: the
+	 * address can be written in other ways that lead to the same sitemap.
+	 *
+	 * @param WP $wp The WordPress environment.
+	 */
+	public function maybe_block_parsed_sitemap( $wp ) {
+		if ( ! $this->is_enabled() ) {
 			return;
 		}
+		$is_sitemap = $this->is_sitemap_path( (string) $wp->request );
+		foreach ( $wp->query_vars as $name => $value ) {
+			// E.g. "sitemap", "sitemap-stylesheet" or "yoast-sitemap-xsl".
+			if ( false !== stripos( (string) $name, 'sitemap' ) && ! empty( $value ) ) {
+				$is_sitemap = true;
+			}
+		}
+		if ( $is_sitemap && ! $this->user_can_bypass() ) {
+			$this->send_sitemap_503();
+		}
+	}
+
+	/**
+	 * Answer a sitemap request with a 503 and stop.
+	 */
+	private function send_sitemap_503() {
 		$this->send_503_headers();
 		header( 'Content-Type: text/plain; charset=utf-8' );
 		echo esc_html__( 'The site is undergoing maintenance. Please come back soon.', 'acw-maintenance-mode-by-page' );
@@ -283,23 +368,33 @@ class ACWMMBP_Maintenance_Mode {
 	}
 
 	/**
-	 * True for an XML sitemap or its stylesheet, e.g. /sitemap_index.xml,
-	 * /page-sitemap.xml, /wp-sitemap-posts-page-1.xml or /main-sitemap.xsl.
+	 * True for a sitemap or its stylesheet, from the parameters or the address
+	 * of the request.
 	 */
 	private function is_sitemap_request() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only check of the requested URL.
-		if ( isset( $_GET['sitemap'] ) || isset( $_GET['sitemap-stylesheet'] ) ) {
+		// phpcs:ignore WordPress.Security.NonceVerification -- Read-only check of the request, WordPress reads these from GET and POST.
+		if ( isset( $_GET['sitemap'] ) || isset( $_GET['sitemap-stylesheet'] ) || isset( $_POST['sitemap'] ) || isset( $_POST['sitemap-stylesheet'] ) ) {
 			return true;
 		}
-		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
-		$path = (string) wp_parse_url( $uri, PHP_URL_PATH );
-		return (bool) preg_match( '#sitemap[^/]*\.(xml|xsl)(\.gz)?$#i', $path );
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only compared with a pattern; sanitize_text_field() would drop encoded characters such as %2E.
+		$uri = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		return $this->is_sitemap_path( strtok( $uri, '?' ) );
+	}
+
+	/**
+	 * True for an address that ends like an XML file, its stylesheet or an RSS
+	 * file, e.g. /sitemap_index.xml, /wp-sitemap-posts-page-1.xml,
+	 * /main-sitemap.xsl or /sitemap.rss. SEO plugins let you rename the sitemap,
+	 * and during maintenance WordPress has no other file of this kind to serve.
+	 */
+	private function is_sitemap_path( $path ) {
+		return (bool) preg_match( '#\.(xml|xsl|rss)(\.gz)?/*$#i', rawurldecode( (string) $path ) );
 	}
 
 	/**
 	 * When the option is on, answer the REST API routes that publish the site
-	 * content (wp/v2 and oEmbed) with a 503 for requests that are not
-	 * authenticated. Signed-in users and application passwords keep working;
+	 * content (wp/v2, oEmbed and the products of WooCommerce) with a 503 for
+	 * requests that are not authenticated. Signed-in users and application passwords keep working;
 	 * the routes of other plugins (e.g. forms) are not affected.
 	 */
 	public function maybe_block_rest( $result, $server, $request ) {
@@ -310,9 +405,10 @@ class ACWMMBP_Maintenance_Mode {
 		/**
 		 * Filters the REST API namespaces closed to unauthenticated requests.
 		 *
-		 * @param string[] $namespaces Namespaces, e.g. "wp/v2".
+		 * @param string[] $namespaces Namespaces, e.g. "wp/v2", or beginnings of
+		 *                             routes, e.g. "wc/store/v1/products".
 		 */
-		$namespaces = (array) apply_filters( 'acwmmbp_blocked_rest_namespaces', array( 'wp/v2', 'oembed/1.0' ) );
+		$namespaces = (array) apply_filters( 'acwmmbp_blocked_rest_namespaces', array( 'wp/v2', 'oembed/1.0', 'wc/store/products', 'wc/store/v1/products' ) );
 
 		// WordPress matches routes case-insensitively.
 		$route = strtolower( untrailingslashit( $request->get_route() ) );
@@ -533,14 +629,13 @@ class ACWMMBP_Maintenance_Mode {
 			$plugins = $this->get_page_block_plugins();
 
 			global $shortcode_tags;
-			$content = (string) get_post_field( 'post_content', $this->get_page_id() );
-			foreach ( $this->collect_shortcode_tags( $content ) as $tag ) {
+			foreach ( $this->collect_shortcode_tags( $this->get_page_content() ) as $tag ) {
 				if ( isset( $shortcode_tags[ $tag ] ) ) {
 					$plugins[] = $this->get_callback_plugin( $shortcode_tags[ $tag ] );
 				}
 			}
 
-			$page_id  = $this->get_page_id();
+			$page_id  = $this->get_shown_page_id();
 			$builders = array(
 				'elementor'                   => 'builder' === get_post_meta( $page_id, '_elementor_edit_mode', true ),
 				'elementor-pro'               => 'builder' === get_post_meta( $page_id, '_elementor_edit_mode', true ),
@@ -603,11 +698,12 @@ class ACWMMBP_Maintenance_Mode {
 	 * used in the maintenance page.
 	 */
 	private function remove_added_scripts( $html ) {
-		$html = preg_replace( '#<noscript\b[^>]*>.*?</noscript>#is', '', $html );
-		return preg_replace_callback(
-			'#<script\b([^>]*)>(.*?)</script>#is',
-			function ( $match ) {
-				$keep = $this->is_page_script( $match[1], $match[2] );
+		$html = $this->filter_elements( $html, 'noscript', '__return_empty_string' );
+		return $this->filter_elements(
+			$html,
+			'script',
+			function ( $element, $attributes, $code ) {
+				$keep = $this->is_page_script( $attributes, $code );
 
 				/**
 				 * Filters whether a script stays on the maintenance page when
@@ -616,10 +712,38 @@ class ACWMMBP_Maintenance_Mode {
 				 * @param bool   $keep Whether the script is kept.
 				 * @param string $tag  The <script> tag.
 				 */
-				return apply_filters( 'acwmmbp_keep_script', $keep, $match[0] ) ? $match[0] : '';
-			},
-			$html
+				return apply_filters( 'acwmmbp_keep_script', $keep, $element ) ? $element : '';
+			}
 		);
+	}
+
+	/**
+	 * Replace each element of a type with what a callback returns. The closing
+	 * tag is searched without a regular expression, which gives up on very long
+	 * scripts (over about 1 MB) and would lose the whole markup.
+	 *
+	 * @param string   $html     Markup.
+	 * @param string   $tag      Tag name: "script" or "noscript".
+	 * @param callable $callback Gets the element, its attributes and its content.
+	 * @return string
+	 */
+	private function filter_elements( $html, $tag, $callback ) {
+		$output  = '';
+		$offset  = 0;
+		$closing = '</' . $tag . '>';
+		while ( preg_match( '#<' . $tag . '\b([^>]*+)>#i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$start   = $match[0][1];
+			$content = $start + strlen( $match[0][0] );
+			$end     = stripos( $html, $closing, $content );
+			if ( false === $end ) {
+				break;
+			}
+			$next    = $end + strlen( $closing );
+			$output .= substr( $html, $offset, $start - $offset );
+			$output .= call_user_func( $callback, substr( $html, $start, $next - $start ), $match[1][0], substr( $html, $content, $end - $content ) );
+			$offset  = $next;
+		}
+		return $output . substr( $html, $offset );
 	}
 
 	/**
@@ -809,31 +933,74 @@ class ACWMMBP_Maintenance_Mode {
 	private function get_page_block_names() {
 		if ( null === $this->page_block_names ) {
 			$this->page_block_names = function_exists( 'parse_blocks' )
-				? array_values( array_unique( $this->collect_block_names( parse_blocks( (string) get_post_field( 'post_content', $this->get_page_id() ) ) ) ) )
+				? array_values( array_unique( $this->collect_block_names( parse_blocks( $this->get_page_content() ) ) ) )
 				: array();
 		}
 		return $this->page_block_names;
 	}
 
 	/**
-	 * Block names in a list of parsed blocks, inner blocks and synced patterns
-	 * included.
+	 * Content of the maintenance page, followed by the content of the patterns
+	 * used in it.
 	 */
-	private function collect_block_names( $blocks, $depth = 0 ) {
-		$names = array();
-		if ( $depth > 10 ) {
-			return $names;
+	private function get_page_content() {
+		if ( null === $this->page_content ) {
+			$this->page_content = (string) get_post_field( 'post_content', $this->get_shown_page_id() );
+			if ( function_exists( 'parse_blocks' ) ) {
+				$seen                = array();
+				$this->page_content .= $this->collect_pattern_content( parse_blocks( $this->page_content ), $seen );
+			}
 		}
+		return $this->page_content;
+	}
+
+	/**
+	 * Content of the patterns (synced or registered by the theme and plugins) in
+	 * a list of parsed blocks, patterns inside other patterns included.
+	 *
+	 * @param array $blocks Parsed blocks.
+	 * @param array $seen   Patterns already read, so that each one is read once.
+	 * @return string
+	 */
+	private function collect_pattern_content( $blocks, &$seen ) {
+		$content = '';
+		foreach ( $blocks as $block ) {
+			$pattern = '';
+			if ( 'core/block' === $block['blockName'] && ! empty( $block['attrs']['ref'] ) ) {
+				$key = (int) $block['attrs']['ref'];
+				if ( ! isset( $seen[ $key ] ) ) {
+					$pattern = (string) get_post_field( 'post_content', $key );
+				}
+			} elseif ( 'core/pattern' === $block['blockName'] && ! empty( $block['attrs']['slug'] ) && class_exists( 'WP_Block_Patterns_Registry' ) ) {
+				$key = (string) $block['attrs']['slug'];
+				if ( ! isset( $seen[ $key ] ) ) {
+					$registered = WP_Block_Patterns_Registry::get_instance()->get_registered( $key );
+					$pattern    = isset( $registered['content'] ) ? (string) $registered['content'] : '';
+				}
+			}
+			if ( '' !== $pattern ) {
+				$seen[ $key ] = true;
+				$content     .= "\n\n" . $pattern . $this->collect_pattern_content( parse_blocks( $pattern ), $seen );
+			}
+			if ( ! empty( $block['innerBlocks'] ) ) {
+				$content .= $this->collect_pattern_content( $block['innerBlocks'], $seen );
+			}
+		}
+		return $content;
+	}
+
+	/**
+	 * Block names in a list of parsed blocks, inner blocks included.
+	 */
+	private function collect_block_names( $blocks ) {
+		$names = array();
 		foreach ( $blocks as $block ) {
 			if ( empty( $block['blockName'] ) ) {
 				continue;
 			}
 			$names[] = $block['blockName'];
 			if ( ! empty( $block['innerBlocks'] ) ) {
-				$names = array_merge( $names, $this->collect_block_names( $block['innerBlocks'], $depth + 1 ) );
-			}
-			if ( 'core/block' === $block['blockName'] && ! empty( $block['attrs']['ref'] ) ) {
-				$names = array_merge( $names, $this->collect_block_names( parse_blocks( (string) get_post_field( 'post_content', (int) $block['attrs']['ref'] ) ), $depth + 1 ) );
+				$names = array_merge( $names, $this->collect_block_names( $block['innerBlocks'] ) );
 			}
 		}
 		return $names;
@@ -844,10 +1011,20 @@ class ACWMMBP_Maintenance_Mode {
 	 * content, without the theme header/footer/menu.
 	 */
 	public function maybe_use_blank_template( $template ) {
-		if ( $this->is_maintenance_request() ) {
-			return plugin_dir_path( __FILE__ ) . 'template-maintenance.php';
+		if ( ! $this->is_maintenance_request() ) {
+			return $template;
 		}
-		return $template;
+		if ( defined( 'ELEMENTOR_PATH' ) ) {
+			$folder  = wp_normalize_path( ELEMENTOR_PATH . 'modules/page-templates/templates/' );
+			$current = wp_normalize_path( (string) $template );
+			// "Elementor Canvas" already shows only the content.
+			if ( $folder . 'canvas.php' === $current ) {
+				return $template;
+			}
+			// "Elementor Full Width": keep the width, without header and footer.
+			$this->is_full_width_template = $folder . 'header-footer.php' === $current;
+		}
+		return plugin_dir_path( __FILE__ ) . 'template-maintenance.php';
 	}
 
 	/**
@@ -881,7 +1058,7 @@ class ACWMMBP_Maintenance_Mode {
 	 * (theme.json contentSize, then $content_width), with a fallback.
 	 */
 	private function get_container_width() {
-		if ( 'full' === get_option( self::OPTION_WIDTH ) ) {
+		if ( $this->is_full_width_template || 'full' === get_option( self::OPTION_WIDTH ) ) {
 			return 'none';
 		}
 

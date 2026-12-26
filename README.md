@@ -25,13 +25,13 @@ own theme, then simply select it.
   footer and menu.
 - Content width option: **default** (inherited from the theme via `theme.json` or
   `$content_width`) or **full width**.
-- XML sitemaps answer 503 too, while `robots.txt` is served normally, so search
+- Sitemaps answer 503 too, while `robots.txt` is served normally, so search
   engines see that the pause is temporary.
 - Optional: keep tracking codes (Analytics, Tag Manager, pixels, cookie banner) off
   the maintenance page, keeping the styles and the scripts of WordPress, of the theme
   and of the blocks used in the page. Useful on staging sites.
-- Optional: hide pages, posts and other content from the REST API to visitors who are
-  not signed in (signed-in users and application passwords keep working).
+- Optional: hide pages, posts, WooCommerce products and other content from the REST API to
+  visitors who are not signed in (signed-in users and application passwords keep working).
 - The login page and AJAX stay reachable, and administrators always keep the
   dashboard, so you can always sign in and turn maintenance off.
 
